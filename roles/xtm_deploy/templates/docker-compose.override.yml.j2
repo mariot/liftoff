@@ -3,6 +3,10 @@
 # automatically next to it): the Enterprise Edition licenses and XTM One.
 # Secrets come from .env (${...}); the licenses are written here.
 {% set _xtm_one = xtm_one_enabled | bool %}
+{% set _xtm_one_external = (not _xtm_one) and (xtm_one_external_url | trim | length > 0) %}
+{% set _xtm_one_wired = _xtm_one or _xtm_one_external %}
+{% set _xtm_one_platform_url = _xtm_one | ternary('http://xtm-one:4000', xtm_one_external_url | trim) %}
+{% set _xtm_one_platform_token = _xtm_one | ternary('${XTM_ONE_REGISTRATION_TOKEN}', xtm_one_external_token | trim) %}
 {% set _xtm_one_url = xtm_one_external_scheme ~ '://' ~ xtm_one_host ~ ':' ~ xtm_one_port %}
 {% if _xtm_one %}
 x-xtm-one-environment: &xtm-one-environment
@@ -20,10 +24,15 @@ x-xtm-one-environment: &xtm-one-environment
   S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
   S3_BUCKET: xtm-one-files
   S3_USE_SSL: "false"
-  # XTM One calls the platforms on their service names; they reach it on
-  # http://xtm-one:4000, accepted as the audience of the tokens they send
+  # XTM One calls the platforms of this deployment on their service names (a
+  # platform registered from elsewhere is called on its public URL); they reach
+  # it on http://xtm-one:4000, accepted as the audience of the tokens they send
+{% if xtm_deploy_target in ['both', 'opencti'] %}
   OPENCTI_API_URL: http://opencti:8080
+{% endif %}
+{% if xtm_deploy_target in ['both', 'openaev'] %}
   OPENAEV_API_URL: http://openaev:8080
+{% endif %}
   XTM_AUTH_ACCEPTED_AUDIENCES: http://xtm-one:4000
   # Test deployments: no anonymous usage telemetry
   TELEMETRY_ENABLED: "false"
@@ -42,26 +51,26 @@ x-xtm-one-environment: &xtm-one-environment
 
 {% endif %}
 services:
-{% if _xtm_one or (openaev_ee_license | trim) %}
+{% if _xtm_one_wired or (openaev_ee_license | trim) %}
   openaev:
     environment:
 {% if openaev_ee_license | trim %}
       OPENAEV_APPLICATION_LICENSE: {{ openaev_ee_license | trim | to_json }}
 {% endif %}
-{% if _xtm_one %}
-      OPENAEV_XTM_ONE_URL: http://xtm-one:4000
-      OPENAEV_XTM_ONE_TOKEN: ${XTM_ONE_REGISTRATION_TOKEN}
+{% if _xtm_one_wired %}
+      OPENAEV_XTM_ONE_URL: {{ _xtm_one_platform_url | to_json }}
+      OPENAEV_XTM_ONE_TOKEN: {{ _xtm_one_platform_token | to_json }}
 {% endif %}
 {% endif %}
-{% if _xtm_one or (opencti_ee_license | trim) %}
+{% if _xtm_one_wired or (opencti_ee_license | trim) %}
   opencti:
     environment:
 {% if opencti_ee_license | trim %}
       APP__ENTERPRISE_EDITION_LICENSE: {{ opencti_ee_license | trim | to_json }}
 {% endif %}
-{% if _xtm_one %}
-      XTM__XTM_ONE_URL: http://xtm-one:4000
-      XTM__XTM_ONE_TOKEN: ${XTM_ONE_REGISTRATION_TOKEN}
+{% if _xtm_one_wired %}
+      XTM__XTM_ONE_URL: {{ _xtm_one_platform_url | to_json }}
+      XTM__XTM_ONE_TOKEN: {{ _xtm_one_platform_token | to_json }}
 {% endif %}
 {% endif %}
 {% if _xtm_one %}

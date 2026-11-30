@@ -114,6 +114,7 @@ liftoff/
 | `xtm_one_ollama_url` | `$XTM_ONE_OLLAMA_URL` | Ollama server seeded as XTM One's AI provider (empty = none) |
 | `xtm_one_ollama_models` | `$XTM_ONE_OLLAMA_MODELS` | Comma-separated Ollama models; the first is the default model |
 | `xtm_one_ollama_embedding_model` | `nomic-embed-text` | Embedding model of knowledge bases and memory |
+| `xtm_one_external_url` / `xtm_one_external_token` | `$XTM_ONE_EXTERNAL_URL` / `$XTM_ONE_REGISTRATION_TOKEN` | Register this deployment's platforms with an XTM One deployed elsewhere |
 
 All passwords, tokens, UUIDs, and encryption keys are **auto-generated** — do not set them here.
 
@@ -144,6 +145,13 @@ The licenses are written to `/opt/xtm/docker-compose.override.yml` (root:docker,
 - Its secrets (`XTM_ONE_ADMIN_PASSWORD`, `XTM_ONE_SECRET_KEY`, `XTM_ONE_POSTGRES_PASSWORD`, `XTM_ONE_REGISTRATION_TOKEN`) are generated into `.env`: on the first run, or added to an existing `.env` when XTM One is enabled later, never overwritten.
 - Enterprise Edition: XTM One is EE as soon as a connected platform is (an `OPENAEV_EE_LICENSE` is enough). Without an AI provider and EE, only the CTEM command center works.
 - Disable it again with `XTM_ONE_ENABLED=false`: the next deploy removes its containers (its volume is kept).
+- XTM One in another VM: deploy it where it should run, then point the other deployment at it with its public URL and the `XTM_ONE_REGISTRATION_TOKEN` of its `.env`. XTM One then calls that platform on the public URL it registers with.
+
+  ```bash
+  XTM_ONE_EXTERNAL_URL=http://192.168.252.2:8090 \
+  XTM_ONE_REGISTRATION_TOKEN="$(multipass exec staticfire -- sudo sed -n 's/^XTM_ONE_REGISTRATION_TOKEN=//p' /opt/xtm/.env)" \
+    just deploy-opencti staticfire-cti inventory/hosts.staticfire-cti.yml
+  ```
 
 AI provider with Ollama on the Mac hosting a Multipass VM: the VM reaches the Mac's Ollama through a reverse SSH tunnel opened from the Mac (outbound, so it works behind a macOS firewall that blocks incoming connections), bound on the VM's `docker0` address, which the XTM One containers know as `host.docker.internal`:
 

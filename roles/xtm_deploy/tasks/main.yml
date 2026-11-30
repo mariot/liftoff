@@ -36,12 +36,20 @@
     label: "{{ item.key }}"
   no_log: true
 
+- name: Check an external XTM One comes with its registration token
+  ansible.builtin.assert:
+    that:
+      - (xtm_one_enabled | bool) or (xtm_one_external_url | trim | length == 0) or (xtm_one_external_token | trim | length > 0)
+    fail_msg: "XTM_ONE_EXTERNAL_URL needs XTM_ONE_REGISTRATION_TOKEN (the XTM_ONE_REGISTRATION_TOKEN of the XTM One deployment's .env)"
+    quiet: true
+
 - name: Decide whether docker-compose.override.yml is needed
   ansible.builtin.set_fact:
     _compose_override_needed: >-
       {{ (openaev_ee_license | trim | length > 0)
          or (opencti_ee_license | trim | length > 0)
-         or (xtm_one_enabled | bool) }}
+         or (xtm_one_enabled | bool)
+         or (xtm_one_external_url | trim | length > 0) }}
 
 - name: Write docker-compose.override.yml (Enterprise Edition licenses, XTM One)
   ansible.builtin.template:
@@ -252,6 +260,11 @@
       - "XTM One AI provider: {{ (xtm_one_ollama_url | trim | length > 0) | ternary('Ollama at ' ~ xtm_one_ollama_url ~ ((xtm_one_ollama_models | trim | length > 0) | ternary(', models ' ~ xtm_one_ollama_models, '')), 'none (add one in Settings -> AI Models)') }}"
       - "The deployed platforms register with XTM One on their own (Settings -> Integrations)"
   when: xtm_one_enabled | bool
+
+- name: Output external XTM One
+  ansible.builtin.debug:
+    msg: "Registered with the XTM One at {{ xtm_one_external_url }} (its Settings -> Integrations)"
+  when: not (xtm_one_enabled | bool) and (xtm_one_external_url | trim | length > 0)
 
 - name: Output Mailtrap (Mailpit) access details
   ansible.builtin.debug:

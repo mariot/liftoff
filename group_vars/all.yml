@@ -77,6 +77,12 @@ xtm_one_ollama_url: "{{ lookup('ansible.builtin.env', 'XTM_ONE_OLLAMA_URL', defa
 xtm_one_ollama_models: "{{ lookup('ansible.builtin.env', 'XTM_ONE_OLLAMA_MODELS', default='') }}"
 # Knowledge bases and memory; nomic-embed-text is the model XTM One calibrates for Ollama
 xtm_one_ollama_embedding_model: nomic-embed-text
+# Or register this deployment's OpenCTI / OpenAEV with an XTM One deployed
+# elsewhere (another VM): its public URL and its registration token (the
+# XTM_ONE_REGISTRATION_TOKEN of that deployment's .env). Ignored when
+# xtm_one_enabled deploys XTM One here.
+xtm_one_external_url: "{{ lookup('ansible.builtin.env', 'XTM_ONE_EXTERNAL_URL', default='') }}"
+xtm_one_external_token: "{{ lookup('ansible.builtin.env', 'XTM_ONE_REGISTRATION_TOKEN', default='') }}"
 
 # ─── Enterprise Edition (optional) ────────────────────────────────────────────
 # Filigran license certificates (PEM, "-----BEGIN CERTIFICATE-----" ...), one per
