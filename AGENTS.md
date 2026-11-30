@@ -44,4 +44,6 @@
 - Safe to edit: `group_vars/all.yml`, role tasks, `roles/xtm_deploy/templates/env.j2`, docs.
 - Treat as upstream-managed: `roles/xtm_deploy/files/docker-compose.yml`.
 - If adding new env vars, wire through all three layers: `group_vars/all.yml` -> `roles/xtm_deploy/templates/env.j2` -> compose service env usage.
+- Exception: values that must change after the first deploy (the Enterprise Edition licenses `openaev_ee_license` / `opencti_ee_license`) cannot go through the first-run-only `.env`; they are rendered on every run into `docker-compose.override.yml` (`roles/xtm_deploy/templates/docker-compose.override.yml.j2`), which Compose loads automatically, and the file is removed when no license is set. Keep those tasks `no_log: true`.
+- XTM One (`xtm_one_enabled`) lives in that same override, not in the upstream compose: its services (`xtm-one`, `xtm-one-worker`, `xtm-one-pgsql`, `xtm-one-redis`, listed in `_xtm_one_services` for scoped deploys) and the OpenCTI / OpenAEV registration env. Its secrets are the one exception to first-run-only `.env`: missing `XTM_ONE_*` keys are appended (never overwritten) when XTM One is enabled on an existing deployment.
 

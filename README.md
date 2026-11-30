@@ -81,7 +81,8 @@ liftoff/
         ├── files/
         │   └── docker-compose.yml  # Stack definition (sourced from xtm-docker — do not edit)
         └── templates/
-            └── env.j2              # .env template (secrets injected at deploy time)
+            ├── env.j2              # .env template (secrets injected at deploy time)
+            └── docker-compose.override.yml.j2  # Enterprise Edition licenses (optional)
 ```
 
 ## Configuration (`group_vars/all.yml`)
@@ -104,8 +105,60 @@ liftoff/
 | `smtp_*` | — | Outgoing mail settings (optional) |
 | `imap_*` / `openaev_mail_imap_enabled` | `false` | Incoming mail for OpenAEV (optional) |
 | `collector_nvd_nist_cve_api_key` | `""` | NVD NIST API key (optional but recommended) |
+| `openaev_ee_license` | `$OPENAEV_EE_LICENSE` | OpenAEV Enterprise Edition license (PEM); empty = Community Edition |
+| `opencti_ee_license` | `$OPENCTI_EE_LICENSE` | OpenCTI Enterprise Edition license (PEM); empty = Community Edition |
+| `xtm_one_enabled` | `$XTM_ONE_ENABLED` or `false` | Deploy XTM One and register OpenCTI / OpenAEV with it |
+| `xtm_one_version` | `latest` | `xtmone/platform` and `xtmone/worker` image tag |
+| `xtm_one_host` / `xtm_one_port` | server IP / `8090` | XTM One public URL |
+| `xtm_one_admin_email` | `openaev_admin_email` | XTM One admin account (same as OpenAEV's, so the users match) |
+| `xtm_one_ollama_url` | `$XTM_ONE_OLLAMA_URL` | Ollama server seeded as XTM One's AI provider (empty = none) |
+| `xtm_one_ollama_models` | `$XTM_ONE_OLLAMA_MODELS` | Comma-separated Ollama models; the first is the default model |
+| `xtm_one_ollama_embedding_model` | `nomic-embed-text` | Embedding model of knowledge bases and memory |
 
 All passwords, tokens, UUIDs, and encryption keys are **auto-generated** — do not set them here.
+
+### Enterprise Edition
+
+Both platforms run as Community Edition unless a Filigran license is set. Export the license certificates (PEM) on the controller before deploying; the playbook reads `OPENAEV_EE_LICENSE` and `OPENCTI_EE_LICENSE`:
+
+```bash
+export OPENAEV_EE_LICENSE="$(cat openaev.pem)"
+export OPENCTI_EE_LICENSE="$(cat opencti.pem)"
+just deploy-openaev staticfire inventory/hosts.staticfire.yml   # or any deploy recipe
+```
+
+From a dotenv file that holds them under other names (multi-line values in double quotes):
+
+```bash
+set -a; . ../.env; set +a
+OPENAEV_EE_LICENSE="$OAEV_EE" OPENCTI_EE_LICENSE="$OCTI_EE" just deploy-openaev staticfire inventory/hosts.staticfire.yml
+```
+
+The licenses are written to `/opt/xtm/docker-compose.override.yml` (root:docker, `0640`), which Docker Compose layers on the upstream `docker-compose.yml`: `OPENAEV_APPLICATION_LICENSE` for OpenAEV, `APP__ENTERPRISE_EDITION_LICENSE` for OpenCTI. They never go to `.env`, so a license can be added to an existing deployment, renewed or removed (deploy without it) on any re-run; the platform container is recreated with the change. The deploy output shows the edition of each platform.
+
+### XTM One
+
+[XTM One](https://github.com/XTM-One-Platform/xtm-one), the agentic core of the XTM Platform, is deployed in the same Compose project when `XTM_ONE_ENABLED=true`. OpenCTI and OpenAEV register with it on their own (`OPENAEV_XTM_ONE_URL`, `XTM__XTM_ONE_URL` = `http://xtm-one:4000`, with the shared registration token), and XTM One calls them on their service names.
+
+- Services: `xtm-one`, `xtm-one-worker`, `xtm-one-pgsql` (pgvector, which the platforms' PostgreSQL lacks) and `xtm-one-redis` (an LRU cache, kept apart from OpenCTI's Redis); its files go to an `xtm-one-files` bucket in the shared Silo. About 2.5 GB of RAM.
+- Its secrets (`XTM_ONE_ADMIN_PASSWORD`, `XTM_ONE_SECRET_KEY`, `XTM_ONE_POSTGRES_PASSWORD`, `XTM_ONE_REGISTRATION_TOKEN`) are generated into `.env`: on the first run, or added to an existing `.env` when XTM One is enabled later, never overwritten.
+- Enterprise Edition: XTM One is EE as soon as a connected platform is (an `OPENAEV_EE_LICENSE` is enough). Without an AI provider and EE, only the CTEM command center works.
+- Disable it again with `XTM_ONE_ENABLED=false`: the next deploy removes its containers (its volume is kept).
+
+AI provider with Ollama on the Mac hosting a Multipass VM: the VM reaches the Mac's Ollama through a reverse SSH tunnel opened from the Mac (outbound, so it works behind a macOS firewall that blocks incoming connections), bound on the VM's `docker0` address, which the XTM One containers know as `host.docker.internal`:
+
+```bash
+# in the VM, once: let ssh -R bind the docker0 address
+echo "GatewayPorts clientspecified" | sudo tee /etc/ssh/sshd_config.d/70-xtm-ollama-tunnel.conf && sudo systemctl reload ssh
+# on the Mac (keep it running, e.g. as a LaunchAgent with KeepAlive)
+ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R 172.17.0.1:11434:127.0.0.1:11434 ubuntu@<vm-ip>
+# a tool-calling model with a context window large enough for agent prompts
+printf 'FROM qwen3:30b-a3b\nPARAMETER num_ctx 32768\n' > Modelfile && ollama create qwen3-xtm:30b-a3b -f Modelfile
+ollama pull nomic-embed-text
+
+XTM_ONE_ENABLED=true XTM_ONE_OLLAMA_URL=http://host.docker.internal:11434 XTM_ONE_OLLAMA_MODELS=qwen3-xtm:30b-a3b \
+  just deploy-openaev staticfire inventory/hosts.staticfire.yml
+```
 
 ## Accessing the services
 

@@ -18,13 +18,62 @@
     group: docker
     mode: "0640"
 
-- name: Remove docker-compose.override.yml (merged into docker-compose.yml)
+# ─── Enterprise Edition licenses and XTM One ─────────────────────────────────
+# docker-compose.override.yml layers them on the upstream compose file: written
+# when a license is set or XTM One is enabled, removed otherwise (Community
+# Edition, no XTM One; `up --remove-orphans` then drops its containers).
+
+- name: Check Enterprise Edition licenses are PEM certificates
+  ansible.builtin.assert:
+    that:
+      - (item.value | trim) == '' or ('-----BEGIN CERTIFICATE-----' in item.value and '-----END CERTIFICATE-----' in item.value)
+    fail_msg: "{{ item.key }} is not a PEM certificate (-----BEGIN CERTIFICATE----- ... -----END CERTIFICATE-----)"
+    quiet: true
+  loop:
+    - { key: openaev_ee_license, value: "{{ openaev_ee_license }}" }
+    - { key: opencti_ee_license, value: "{{ opencti_ee_license }}" }
+  loop_control:
+    label: "{{ item.key }}"
+  no_log: true
+
+- name: Decide whether docker-compose.override.yml is needed
+  ansible.builtin.set_fact:
+    _compose_override_needed: >-
+      {{ (openaev_ee_license | trim | length > 0)
+         or (opencti_ee_license | trim | length > 0)
+         or (xtm_one_enabled | bool) }}
+
+- name: Write docker-compose.override.yml (Enterprise Edition licenses, XTM One)
+  ansible.builtin.template:
+    src: docker-compose.override.yml.j2
+    dest: "{{ xtm_deploy_dir }}/docker-compose.override.yml"
+    owner: root
+    group: docker
+    mode: "0640"
+  when: _compose_override_needed
+  no_log: true
+
+- name: Remove docker-compose.override.yml (no license, no XTM One)
   ansible.builtin.file:
     path: "{{ xtm_deploy_dir }}/docker-compose.override.yml"
     state: absent
+  when: not _compose_override_needed
 
 
 # ─── Secret generation (run only if .env does not yet exist) ─────────────────
+
+# XTM One's secrets are candidates: they reach .env only where missing (first
+# run, or an existing deployment that enables XTM One), never overwriting.
+- name: Generate XTM One secret candidates on the control node
+  ansible.builtin.set_fact:
+    _xtm_one_secrets:
+      XTM_ONE_ADMIN_PASSWORD:      "{{ lookup('password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+      XTM_ONE_SECRET_KEY:          "{{ lookup('pipe', _hex32_cmd) }}"
+      XTM_ONE_POSTGRES_PASSWORD:   "{{ lookup('password', '/dev/null', length=32, chars=['ascii_letters', 'digits']) }}"
+      XTM_ONE_REGISTRATION_TOKEN:  "{{ lookup('pipe', _hex32_cmd) }}"
+  vars:
+    _hex32_cmd: "python3 -c 'import secrets; print(secrets.token_hex(32))'"
+  no_log: true
 
 - name: Check if .env already exists
   ansible.builtin.stat:
@@ -85,6 +134,25 @@
         passwords: "{{ _passwords }}"
         opencti_encryption_key: "{{ _opencti_encryption_key }}"
         openaev_encryption_key: "{{ _openaev_encryption_key }}"
+        xtm_one_secrets: "{{ _xtm_one_secrets }}"
+      no_log: true
+
+- name: Read the keys of the existing .env
+  ansible.builtin.command:
+    cmd: "sed -n 's/^\\([A-Z0-9_]*\\)=.*/\\1/p' {{ xtm_deploy_dir }}/.env"
+  register: _env_keys
+  changed_when: false
+  when: env_file.stat.exists and xtm_one_enabled | bool
+
+- name: Add the missing XTM One secrets to the existing .env (never overwritten)
+  ansible.builtin.lineinfile:
+    path: "{{ xtm_deploy_dir }}/.env"
+    line: "{{ item.key }}={{ item.value }}"
+  loop: "{{ _xtm_one_secrets | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when: env_file.stat.exists and xtm_one_enabled | bool and item.key not in _env_keys.stdout_lines
+  no_log: true
 
 - name: Ensure OPENAEV_RABBITMQ_HOSTNAME exists in existing .env
   ansible.builtin.lineinfile:
@@ -104,10 +172,9 @@
 - name: Compute docker compose service scope
   ansible.builtin.set_fact:
     _compose_service_args: >-
-      {{ (xtm_deploy_target == 'opencti') | ternary(
-           _opencti_services | join(' '),
-           (xtm_deploy_target == 'openaev') | ternary(
-             _openaev_services | join(' '), '')) }}
+      {{ (xtm_deploy_target == 'both') | ternary('',
+           (((xtm_deploy_target == 'opencti') | ternary(_opencti_services, _openaev_services))
+            + ((xtm_one_enabled | bool) | ternary(_xtm_one_services, []))) | join(' ')) }}
 
 - name: Pull latest images
   ansible.builtin.command:
@@ -133,7 +200,7 @@
       python3 -c "import json; keys={
       'OPENCTI_EXTERNAL_SCHEME','OPENCTI_HOST','OPENCTI_PORT','OPENCTI_ADMIN_EMAIL','OPENCTI_ADMIN_PASSWORD',
       'OPENAEV_EXTERNAL_SCHEME','OPENAEV_HOST','OPENAEV_PORT','OPENAEV_ADMIN_EMAIL','OPENAEV_ADMIN_PASSWORD','OPENAEV_HEALTHCHECK_KEY',
-      'OPENAEV_ADMIN_TOKEN'};
+      'OPENAEV_ADMIN_TOKEN','XTM_ONE_ADMIN_PASSWORD'};
       out={};
       [out.setdefault(k, v) for line in open('{{ xtm_deploy_dir }}/.env', encoding='utf-8')
       if '=' in line for k, v in [line.rstrip('\n').split('=', 1)] if k in keys];
@@ -153,6 +220,7 @@
       - "OpenCTI URL: {{ xtm_access_values.OPENCTI_EXTERNAL_SCHEME }}://{{ xtm_access_values.OPENCTI_HOST }}:{{ xtm_access_values.OPENCTI_PORT }}"
       - "OpenCTI Email: {{ xtm_access_values.OPENCTI_ADMIN_EMAIL }}"
       - "OpenCTI Password: {{ xtm_access_values.OPENCTI_ADMIN_PASSWORD }}"
+      - "OpenCTI Edition: {{ (opencti_ee_license | trim | length > 0) | ternary('Enterprise (license set)', 'Community') }}"
   when: xtm_deploy_target != 'openaev'
 
 - name: Output OpenAEV access details
@@ -161,7 +229,29 @@
       - "OpenAEV URL: {{ xtm_access_values.OPENAEV_EXTERNAL_SCHEME }}://{{ xtm_access_values.OPENAEV_HOST }}:{{ xtm_access_values.OPENAEV_PORT }}"
       - "OpenAEV Email: {{ xtm_access_values.OPENAEV_ADMIN_EMAIL }}"
       - "OpenAEV Password: {{ xtm_access_values.OPENAEV_ADMIN_PASSWORD }}"
+      - "OpenAEV Edition: {{ (openaev_ee_license | trim | length > 0) | ternary('Enterprise (license set)', 'Community') }}"
   when: xtm_deploy_target != 'opencti'
+
+- name: Wait until XTM One is ready (migrations and seeding done)
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ xtm_one_port }}/api/health/ready"
+    status_code: 200
+  register: xtm_one_ready
+  retries: 40
+  delay: 15
+  until: xtm_one_ready.status == 200
+  changed_when: false
+  when: xtm_one_enabled | bool and compose_up.rc == 0
+
+- name: Output XTM One access details
+  ansible.builtin.debug:
+    msg:
+      - "XTM One URL: {{ xtm_one_external_scheme }}://{{ xtm_one_host }}:{{ xtm_one_port }}"
+      - "XTM One Email: {{ xtm_one_admin_email }}"
+      - "XTM One Password: {{ xtm_access_values.XTM_ONE_ADMIN_PASSWORD | default('(see XTM_ONE_ADMIN_PASSWORD in .env)') }}"
+      - "XTM One AI provider: {{ (xtm_one_ollama_url | trim | length > 0) | ternary('Ollama at ' ~ xtm_one_ollama_url ~ ((xtm_one_ollama_models | trim | length > 0) | ternary(', models ' ~ xtm_one_ollama_models, '')), 'none (add one in Settings -> AI Models)') }}"
+      - "The deployed platforms register with XTM One on their own (Settings -> Integrations)"
+  when: xtm_one_enabled | bool
 
 - name: Output Mailtrap (Mailpit) access details
   ansible.builtin.debug:

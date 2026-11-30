@@ -29,3 +29,10 @@ _openaev_services:
   - collector-nvd-nist-cve
   - injector-nmap
   - injector-nuclei
+
+# Added to either group when xtm_one_enabled (defined in docker-compose.override.yml)
+_xtm_one_services:
+  - xtm-one-pgsql
+  - xtm-one-redis
+  - xtm-one
+  - xtm-one-worker

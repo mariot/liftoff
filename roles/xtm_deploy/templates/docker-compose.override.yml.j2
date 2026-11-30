@@ -1,0 +1,132 @@
+# Managed by liftoff (roles/xtm_deploy) - rewritten on every deploy, do not edit.
+# Layered on the upstream docker-compose.yml (Docker Compose loads this file
+# automatically next to it): the Enterprise Edition licenses and XTM One.
+# Secrets come from .env (${...}); the licenses are written here.
+{% set _xtm_one = xtm_one_enabled | bool %}
+{% set _xtm_one_url = xtm_one_external_scheme ~ '://' ~ xtm_one_host ~ ':' ~ xtm_one_port %}
+{% if _xtm_one %}
+x-xtm-one-environment: &xtm-one-environment
+  PLATFORM_MODE: xtm_one
+  PLATFORM_REGISTRATION_TOKEN: ${XTM_ONE_REGISTRATION_TOKEN}
+  BASE_URL: {{ _xtm_one_url | to_json }}
+  FRONTEND_URL: {{ _xtm_one_url | to_json }}
+  ADMIN_EMAIL: {{ xtm_one_admin_email | to_json }}
+  ADMIN_PASSWORD: ${XTM_ONE_ADMIN_PASSWORD}
+  SECRET_KEY: ${XTM_ONE_SECRET_KEY}
+  DATABASE_URL: postgresql+asyncpg://xtmone:${XTM_ONE_POSTGRES_PASSWORD}@xtm-one-pgsql:5432/xtm_one
+  REDIS_URL: redis://xtm-one-redis:6379
+  S3_ENDPOINT: minio:9000
+  S3_ACCESS_KEY: ${MINIO_ROOT_USER}
+  S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
+  S3_BUCKET: xtm-one-files
+  S3_USE_SSL: "false"
+  # XTM One calls the platforms on their service names; they reach it on
+  # http://xtm-one:4000, accepted as the audience of the tokens they send
+  OPENCTI_API_URL: http://opencti:8080
+  OPENAEV_API_URL: http://openaev:8080
+  XTM_AUTH_ACCEPTED_AUDIENCES: http://xtm-one:4000
+  # Test deployments: no anonymous usage telemetry
+  TELEMETRY_ENABLED: "false"
+  LOG_LEVEL: info
+  LOG_FORMAT: json
+{% if xtm_one_ollama_url | trim %}
+  # AI provider seeded from the environment (Settings -> AI Models shows it as "Env")
+  LLM_PROVIDER_OLLAMA_API_KEY: {{ xtm_one_ollama_url | trim | to_json }}
+{% if xtm_one_ollama_models | trim %}
+  LLM_PROVIDER_OLLAMA_MODELS: {{ xtm_one_ollama_models | trim | to_json }}
+  DEFAULT_MODEL: {{ (xtm_one_ollama_models | split(',') | first | trim) | to_json }}
+{% endif %}
+  DEFAULT_EMBEDDING_PROVIDER: ollama
+  DEFAULT_EMBEDDING_MODEL: {{ xtm_one_ollama_embedding_model | to_json }}
+{% endif %}
+
+{% endif %}
+services:
+{% if _xtm_one or (openaev_ee_license | trim) %}
+  openaev:
+    environment:
+{% if openaev_ee_license | trim %}
+      OPENAEV_APPLICATION_LICENSE: {{ openaev_ee_license | trim | to_json }}
+{% endif %}
+{% if _xtm_one %}
+      OPENAEV_XTM_ONE_URL: http://xtm-one:4000
+      OPENAEV_XTM_ONE_TOKEN: ${XTM_ONE_REGISTRATION_TOKEN}
+{% endif %}
+{% endif %}
+{% if _xtm_one or (opencti_ee_license | trim) %}
+  opencti:
+    environment:
+{% if opencti_ee_license | trim %}
+      APP__ENTERPRISE_EDITION_LICENSE: {{ opencti_ee_license | trim | to_json }}
+{% endif %}
+{% if _xtm_one %}
+      XTM__XTM_ONE_URL: http://xtm-one:4000
+      XTM__XTM_ONE_TOKEN: ${XTM_ONE_REGISTRATION_TOKEN}
+{% endif %}
+{% endif %}
+{% if _xtm_one %}
+  # XTM One keeps its own PostgreSQL (it needs pgvector, which the platforms'
+  # postgres image lacks) and its own Redis (an LRU cache, unlike OpenCTI's);
+  # its files go to a bucket of its own in the shared Silo.
+  xtm-one-pgsql:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: xtm_one
+      POSTGRES_USER: xtmone
+      POSTGRES_PASSWORD: ${XTM_ONE_POSTGRES_PASSWORD}
+    volumes:
+      - xtmonepgdata:/var/lib/postgresql/data
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U xtmone -d xtm_one"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+  xtm-one-redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+  xtm-one:
+    image: xtmone/platform:{{ xtm_one_version }}
+    environment: *xtm-one-environment
+    # host.docker.internal = the host's docker0 address, for an AI provider served
+    # on the host (e.g. an Ollama reached through a reverse SSH tunnel)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "{{ xtm_one_port }}:4000"
+    depends_on:
+      xtm-one-pgsql:
+        condition: service_healthy
+      xtm-one-redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    restart: always
+    healthcheck:
+      # Ready only once migrations and seeding are done (/api/health answers earlier)
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:4000/api/health/ready')\""]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+  xtm-one-worker:
+    image: xtmone/worker:{{ xtm_one_version }}
+    environment: *xtm-one-environment
+    # host.docker.internal = the host's docker0 address, for an AI provider served
+    # on the host (e.g. an Ollama reached through a reverse SSH tunnel)
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      xtm-one:
+        condition: service_healthy
+    restart: always
+
+volumes:
+  xtmonepgdata:
+{% endif %}

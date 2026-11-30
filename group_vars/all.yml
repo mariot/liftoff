@@ -54,3 +54,38 @@ imap_starttls_enable: "false"
 
 # ─── Optional API keys ────────────────────────────────────────────────────────
 collector_nvd_nist_cve_api_key: ""
+
+# ─── XTM One (optional) ───────────────────────────────────────────────────────
+# The agentic core of the XTM Platform, deployed next to OpenCTI / OpenAEV in the
+# same Compose project; the deployed platforms register with it on their own.
+# Off by default (it adds ~2.5 GB of RAM): set XTM_ONE_ENABLED=true on the
+# controller, or -e xtm_one_enabled=true. Its secrets are generated once into .env.
+xtm_one_enabled: "{{ lookup('ansible.builtin.env', 'XTM_ONE_ENABLED', default='false') | bool }}"
+xtm_one_version: latest
+xtm_one_host: "{{ ansible_default_ipv4.address }}"
+xtm_one_port: 8090
+xtm_one_external_scheme: http
+# Same account as OpenAEV's admin by default, so the users match between products
+xtm_one_admin_email: "{{ openaev_admin_email }}"
+# AI provider: an Ollama server XTM One can reach (its URL, without /v1). For an
+# Ollama on the host of the VM, published on the VM's docker0 address (a reverse
+# SSH tunnel, see README): http://host.docker.internal:11434.
+# Empty = no provider seeded; add one later in Settings -> AI Models.
+xtm_one_ollama_url: "{{ lookup('ansible.builtin.env', 'XTM_ONE_OLLAMA_URL', default='') }}"
+# Comma-separated models the Ollama server has pulled; the first is the default
+# model of the agents and of the General Assistant.
+xtm_one_ollama_models: "{{ lookup('ansible.builtin.env', 'XTM_ONE_OLLAMA_MODELS', default='') }}"
+# Knowledge bases and memory; nomic-embed-text is the model XTM One calibrates for Ollama
+xtm_one_ollama_embedding_model: nomic-embed-text
+
+# ─── Enterprise Edition (optional) ────────────────────────────────────────────
+# Filigran license certificates (PEM, "-----BEGIN CERTIFICATE-----" ...), one per
+# platform. Empty = Community Edition. Read from the controller's environment by
+# default so the certificates never land in this repo:
+#   export OPENAEV_EE_LICENSE="$(cat openaev.pem)"
+#   export OPENCTI_EE_LICENSE="$(cat opencti.pem)"
+# They are written to docker-compose.override.yml on the target (not to .env,
+# which is first-run only), so adding, renewing or removing one takes effect on
+# the next deploy.
+openaev_ee_license: "{{ lookup('ansible.builtin.env', 'OPENAEV_EE_LICENSE', default='') }}"
+opencti_ee_license: "{{ lookup('ansible.builtin.env', 'OPENCTI_EE_LICENSE', default='') }}"
